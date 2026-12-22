@@ -1,0 +1,44 @@
+[submodule "auth-service"]
+	path = auth-service
+	url = https://github.com/Project-GymApp/auth-service.git
+	branch = develop
+[submodule "organization-service"]
+	path = organization-service
+	url = https://github.com/Project-GymApp/organization-service.git
+	branch = develop
+[submodule "people-service"]
+	path = people-service
+	url = https://github.com/Project-GymApp/people-service.git
+	branch = develop
+[submodule "catalog-service"]
+	path = catalog-service
+	url = https://github.com/Project-GymApp/catalog-service.git
+	branch = develop
+[submodule "membership-billing-service"]
+	path = membership-billing-service
+	url = https://github.com/Project-GymApp/membership-billing-service.git
+	branch = develop
+[submodule "scheduling-service"]
+	path = scheduling-service
+	url = https://github.com/Project-GymApp/scheduling-service.git
+	branch = develop
+[submodule "notification-service"]
+	path = notification-service
+	url = https://github.com/Project-GymApp/notification-service.git
+	branch = develop
+[submodule "audit-service"]
+	path = audit-service
+	url = https://github.com/Project-GymApp/audit-service.git
+	branch = develop
+[submodule "reporting-service"]
+	path = reporting-service
+	url = https://github.com/Project-GymApp/reporting-service.git
+	branch = develop
+[submodule "platform-subscription-service"]
+	path = platform-subscription-service
+	url = https://github.com/Project-GymApp/platform-subscription-service.git
+	branch = develop
+[submodule "virtue-frontend"]
+	path = virtue-frontend
+	url = https://github.com/Project-GymApp/virtue-frontend.git
+	branch = develop

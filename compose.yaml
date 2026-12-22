@@ -1,0 +1,565 @@
+name: virtue
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    options:
+      max-size: 10m
+      max-file: "3"
+
+x-database: &database
+  image: postgres:17-alpine
+  restart: unless-stopped
+
+x-ready: &ready
+  interval: 5s
+  timeout: 3s
+  retries: 30
+  start_period: 20s
+
+services:
+  keys:
+    image: node:24-alpine
+    command: node /app/generate.mjs /keys
+    volumes:
+      - ./keys/generate.mjs:/app/generate.mjs:ro
+      - keys:/keys
+
+  broker:
+    <<: *service
+    image: rabbitmq:4-management-alpine
+    hostname: broker
+    environment:
+      RABBITMQ_DEFAULT_USER: virtue
+      RABBITMQ_DEFAULT_PASS: ${BROKER_PASSWORD}
+    ports:
+      - "127.0.0.1:${BROKER_CONSOLE_PORT}:15672"
+    volumes:
+      - broker-data:/var/lib/rabbitmq
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      timeout: 10s
+
+  mail:
+    <<: *service
+    image: node:24-alpine
+    command: node /app/server.mjs
+    init: true
+    ports:
+      - "127.0.0.1:${MAIL_PORT}:8025"
+    volumes:
+      - ./mail/server.mjs:/app/server.mjs:ro
+      - mail-data:/data
+
+  organization-db:
+    <<: *database
+    environment:
+      POSTGRES_DB: organization
+      POSTGRES_USER: virtue_organization_owner
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - organization-data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *ready
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U virtue_organization_owner -d organization"]
+
+  organization-service:
+    <<: *service
+    build: ./organization-service
+    image: virtue/organization-service
+    command:
+      - sh
+      - -c
+      - export SERVICE_PRIVATE_KEY="$$(cat /run/keys/private.b64)" && exec java -jar app.jar
+    environment:
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=60
+      DB_URL: jdbc:postgresql://organization-db:5432/organization
+      DB_PASSWORD: ${DB_APP_PASSWORD}
+      DB_OWNER_PASSWORD: ${DB_PASSWORD}
+      RABBITMQ_HOST: broker
+      RABBITMQ_PASSWORD: ${BROKER_PASSWORD}
+      JWT_JWKS_URI: http://auth-service:8083/internal/v1/.well-known/jwks.json
+      OPERATOR_CREDENTIAL: ${OPERATOR_CREDENTIAL}
+      VIRTUE_CLIENTS_PEOPLE_BASEURL: http://people-service:8082
+      SUBSCRIPTION_BASE_URL: http://platform-subscription-service:8089
+      AUTH_TOKEN_URI: http://auth-service:8083/internal/v1/oauth/token
+      SERVICE_KEY_ID: dev-1
+    mem_limit: 768m
+    volumes:
+      - type: volume
+        source: keys
+        target: /run/keys
+        read_only: true
+        volume:
+          subpath: organization
+    depends_on:
+      organization-db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      keys:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8181/actuator/health/readiness"]
+      retries: 60
+
+  people-db:
+    <<: *database
+    environment:
+      POSTGRES_DB: people
+      POSTGRES_USER: virtue_people_owner
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - people-data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *ready
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U virtue_people_owner -d people"]
+
+  people-service:
+    <<: *service
+    build: ./people-service
+    image: virtue/people-service
+    environment:
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=60
+      DB_URL: jdbc:postgresql://people-db:5432/people
+      DB_PASSWORD: ${DB_APP_PASSWORD}
+      DB_OWNER_PASSWORD: ${DB_PASSWORD}
+      RABBITMQ_HOST: broker
+      RABBITMQ_PASSWORD: ${BROKER_PASSWORD}
+      JWT_JWKS_URI: http://auth-service:8083/internal/v1/.well-known/jwks.json
+      OPERATOR_CREDENTIAL: ${OPERATOR_CREDENTIAL}
+      ORGANIZATION_BASE_URL: http://organization-service:8081
+    mem_limit: 768m
+    depends_on:
+      people-db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8182/actuator/health/readiness"]
+      retries: 60
+
+  auth-db:
+    <<: *database
+    environment:
+      POSTGRES_DB: auth
+      POSTGRES_USER: auth_owner
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - auth-data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *ready
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U auth_owner -d auth"]
+
+  auth-service: &auth
+    <<: *service
+    build: ./auth-service
+    image: virtue/auth-service
+    init: true
+    command:
+      - sh
+      - -c
+      - export AUTH_OUTBOX_KEY="$$(cat /run/keys/outbox.b64)" && export AUTH_OPERATOR_TOTP_KEY="$$(cat /run/keys/totp.b64)" && node dist/database/migrate.js && exec node dist/main.js
+    env_file: ./auth-service/.env.example
+    environment:
+      DATABASE_URL: postgres://auth_app:${DB_APP_PASSWORD}@auth-db:5432/auth
+      MIGRATION_DATABASE_URL: postgres://auth_owner:${DB_PASSWORD}@auth-db:5432/auth
+      BROKER_URL: amqp://virtue:${BROKER_PASSWORD}@broker:5672
+      PEOPLE_BASE_URL: http://people-service:8082
+      ORGANIZATION_BASE_URL: http://organization-service:8081
+      AUTH_SIGNING_KEYS_DIR: /run/keys/signing
+      AUTH_SERVICE_CLIENTS_DIR: /run/keys/clients
+      AUTH_TOKEN_ENDPOINT_URL: http://auth-service:8083/internal/v1/oauth/token
+      AUTH_OPERATOR_CREDENTIAL: ${OPERATOR_CREDENTIAL}
+      TRUSTED_PROXIES: uniquelocal
+    volumes:
+      - type: volume
+        source: keys
+        target: /run/keys
+        read_only: true
+        volume:
+          subpath: auth
+    depends_on:
+      auth-db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      keys:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8183/health/ready"]
+
+  operator:
+    <<: *auth
+    profiles: [tools]
+    restart: "no"
+    entrypoint:
+      - sh
+      - -c
+      - export AUTH_OUTBOX_KEY="$$(cat /run/keys/outbox.b64)" && export AUTH_OPERATOR_TOTP_KEY="$$(cat /run/keys/totp.b64)" && exec node dist/operators/operators.cli.js "$$@"
+      - operator
+    command: []
+
+  audit-db:
+    <<: *database
+    environment:
+      POSTGRES_DB: audit
+      POSTGRES_USER: audit_owner
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - audit-data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *ready
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U audit_owner -d audit"]
+
+  audit-service:
+    <<: *service
+    build: ./audit-service
+    image: virtue/audit-service
+    init: true
+    command:
+      - sh
+      - -c
+      - node dist/database/migrate.js && exec node dist/main.js
+    env_file: ./audit-service/.env.example
+    environment:
+      DATABASE_URL: postgres://audit_app:${DB_APP_PASSWORD}@audit-db:5432/audit
+      MIGRATION_DATABASE_URL: postgres://audit_owner:${DB_PASSWORD}@audit-db:5432/audit
+      BROKER_URL: amqp://virtue:${BROKER_PASSWORD}@broker:5672
+      AUTH_JWKS_URL: http://auth-service:8083/internal/v1/.well-known/jwks.json
+    depends_on:
+      audit-db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8185/health/ready"]
+
+  catalog-db:
+    <<: *database
+    environment:
+      POSTGRES_DB: catalog
+      POSTGRES_USER: catalog_owner
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - catalog-data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *ready
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U catalog_owner -d catalog"]
+
+  catalog-service:
+    <<: *service
+    build: ./catalog-service
+    image: virtue/catalog-service
+    init: true
+    command:
+      - sh
+      - -c
+      - node dist/database/migrate.js && exec node dist/main.js
+    env_file: ./catalog-service/.env.example
+    environment:
+      DATABASE_URL: postgres://catalog_app:${DB_APP_PASSWORD}@catalog-db:5432/catalog
+      MIGRATION_DATABASE_URL: postgres://catalog_owner:${DB_PASSWORD}@catalog-db:5432/catalog
+      BROKER_URL: amqp://virtue:${BROKER_PASSWORD}@broker:5672
+      AUTH_JWKS_URL: http://auth-service:8083/internal/v1/.well-known/jwks.json
+      AUTH_TOKEN_URL: http://auth-service:8083/internal/v1/oauth/token
+      ORGANIZATION_BASE_URL: http://organization-service:8081
+      SCHEDULING_BASE_URL: http://scheduling-service:8090
+      CATALOG_SERVICE_KEY_FILE: /run/keys/private.pem
+      CATALOG_SERVICE_KEY_ID: dev-1
+    volumes:
+      - type: volume
+        source: keys
+        target: /run/keys
+        read_only: true
+        volume:
+          subpath: catalog
+    depends_on:
+      catalog-db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      keys:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8186/health/ready"]
+
+  billing-db:
+    <<: *database
+    environment:
+      POSTGRES_DB: billing
+      POSTGRES_USER: billing_owner
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - billing-data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *ready
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U billing_owner -d billing"]
+
+  membership-billing-service:
+    <<: *service
+    build: ./membership-billing-service
+    image: virtue/membership-billing-service
+    init: true
+    command:
+      - sh
+      - -c
+      - node dist/database/migrate.js && exec node dist/main.js
+    env_file: ./membership-billing-service/.env.example
+    environment:
+      DATABASE_URL: postgres://billing_app:${DB_APP_PASSWORD}@billing-db:5432/billing
+      MIGRATION_DATABASE_URL: postgres://billing_owner:${DB_PASSWORD}@billing-db:5432/billing
+      BROKER_URL: amqp://virtue:${BROKER_PASSWORD}@broker:5672
+      AUTH_JWKS_URL: http://auth-service:8083/internal/v1/.well-known/jwks.json
+      AUTH_TOKEN_URL: http://auth-service:8083/internal/v1/oauth/token
+      PEOPLE_BASE_URL: http://people-service:8082
+      ORGANIZATION_BASE_URL: http://organization-service:8081
+      CATALOG_BASE_URL: http://catalog-service:8086
+      BILLING_SERVICE_KEY_FILE: /run/keys/private.pem
+      BILLING_SERVICE_KEY_ID: dev-1
+    volumes:
+      - type: volume
+        source: keys
+        target: /run/keys
+        read_only: true
+        volume:
+          subpath: billing
+    depends_on:
+      billing-db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      keys:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8187/health/ready"]
+
+  reporting-db:
+    <<: *database
+    environment:
+      POSTGRES_DB: reporting
+      POSTGRES_USER: reporting_owner
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - reporting-data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *ready
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U reporting_owner -d reporting"]
+
+  reporting-service:
+    <<: *service
+    build: ./reporting-service
+    image: virtue/reporting-service
+    init: true
+    command:
+      - sh
+      - -c
+      - node dist/database/migrate.js && exec node dist/main.js
+    env_file: ./reporting-service/.env.example
+    environment:
+      DATABASE_URL: postgres://reporting_app:${DB_APP_PASSWORD}@reporting-db:5432/reporting
+      MIGRATION_DATABASE_URL: postgres://reporting_owner:${DB_PASSWORD}@reporting-db:5432/reporting
+      AUTH_JWKS_URL: http://auth-service:8083/internal/v1/.well-known/jwks.json
+      AUTH_TOKEN_URL: http://auth-service:8083/internal/v1/oauth/token
+      PEOPLE_BASE_URL: http://people-service:8082
+      ORGANIZATION_BASE_URL: http://organization-service:8081
+      BILLING_BASE_URL: http://membership-billing-service:8087
+      AUDIT_BASE_URL: http://audit-service:8085
+      REPORTING_SERVICE_KEY_FILE: /run/keys/private.pem
+      REPORTING_SERVICE_KEY_ID: dev-1
+    volumes:
+      - type: volume
+        source: keys
+        target: /run/keys
+        read_only: true
+        volume:
+          subpath: reporting
+    depends_on:
+      reporting-db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      keys:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8188/health/ready"]
+
+  subscription-db:
+    <<: *database
+    environment:
+      POSTGRES_DB: subscription
+      POSTGRES_USER: subscription_owner
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - subscription-data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *ready
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U subscription_owner -d subscription"]
+
+  platform-subscription-service:
+    <<: *service
+    build: ./platform-subscription-service
+    image: virtue/platform-subscription-service
+    init: true
+    command:
+      - sh
+      - -c
+      - export DELIVERY_ENCRYPTION_KEY="$$(cat /run/keys/delivery.b64)" && node dist/database/migrate.js && exec node dist/main.js
+    env_file: ./platform-subscription-service/.env.example
+    environment:
+      DATABASE_URL: postgres://subscription_app:${DB_APP_PASSWORD}@subscription-db:5432/subscription
+      MIGRATION_DATABASE_URL: postgres://subscription_owner:${DB_PASSWORD}@subscription-db:5432/subscription
+      BROKER_URL: amqp://virtue:${BROKER_PASSWORD}@broker:5672
+      AUTH_JWKS_URL: http://auth-service:8083/internal/v1/.well-known/jwks.json
+      AUTH_TOKEN_URL: http://auth-service:8083/internal/v1/oauth/token
+      ORGANIZATION_BASE_URL: http://organization-service:8081
+      PEOPLE_BASE_URL: http://people-service:8082
+      AUTH_BASE_URL: http://auth-service:8083
+      PLATFORM_SUBSCRIPTION_KEY_FILE: /run/keys/private.pem
+      PLATFORM_SUBSCRIPTION_KEY_ID: dev-1
+      OPERATOR_CREDENTIAL: ${OPERATOR_CREDENTIAL}
+      TRUSTED_PROXIES: uniquelocal
+      TERMS_URL: http://localhost:${CLIENT_PORT}/terminos
+      PRIVACY_URL: http://localhost:${CLIENT_PORT}/datos-personales
+    volumes:
+      - type: volume
+        source: keys
+        target: /run/keys
+        read_only: true
+        volume:
+          subpath: platform-subscription
+    depends_on:
+      subscription-db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      keys:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8189/health/ready"]
+
+  scheduling-db:
+    <<: *database
+    environment:
+      POSTGRES_DB: scheduling
+      POSTGRES_USER: scheduling_owner
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - scheduling-data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *ready
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U scheduling_owner -d scheduling"]
+
+  scheduling-service:
+    <<: *service
+    build: ./scheduling-service
+    image: virtue/scheduling-service
+    init: true
+    command:
+      - sh
+      - -c
+      - node dist/database/migrate.js && exec node dist/main.js
+    env_file: ./scheduling-service/.env.example
+    environment:
+      DATABASE_URL: postgres://scheduling_app:${DB_APP_PASSWORD}@scheduling-db:5432/scheduling
+      MIGRATION_DATABASE_URL: postgres://scheduling_owner:${DB_PASSWORD}@scheduling-db:5432/scheduling
+      BROKER_URL: amqp://virtue:${BROKER_PASSWORD}@broker:5672
+      AUTH_JWKS_URL: http://auth-service:8083/internal/v1/.well-known/jwks.json
+      AUTH_TOKEN_URL: http://auth-service:8083/internal/v1/oauth/token
+      PEOPLE_BASE_URL: http://people-service:8082
+      ORGANIZATION_BASE_URL: http://organization-service:8081
+      BILLING_BASE_URL: http://membership-billing-service:8087
+      SCHEDULING_SERVICE_KEY_FILE: /run/keys/private.pem
+      SCHEDULING_SERVICE_KEY_ID: dev-1
+    volumes:
+      - type: volume
+        source: keys
+        target: /run/keys
+        read_only: true
+        volume:
+          subpath: scheduling
+    depends_on:
+      scheduling-db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      keys:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8190/health/ready"]
+
+  notification-service:
+    <<: *service
+    build: ./notification-service
+    image: virtue/notification-service
+    init: true
+    env_file: ./notification-service/.env.example
+    environment:
+      BROKER_URL: amqp://virtue:${BROKER_PASSWORD}@broker:5672
+      PROVIDER_API_KEY: re_local_mail
+      RESEND_BASE_URL: http://mail:8025
+      APP_BASE_URL: http://localhost:${CLIENT_PORT}
+      CONSOLE_BASE_URL: http://localhost:${CONSOLE_PORT}
+    depends_on:
+      broker:
+        condition: service_healthy
+      mail:
+        condition: service_started
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8184/health"]
+
+  client:
+    <<: *service
+    build:
+      context: ./virtue-frontend
+      target: client
+      args: &web-args
+        VITE_SITE_ORIGIN: http://localhost:${CLIENT_PORT}
+    image: virtue/client
+    ports:
+      - "127.0.0.1:${CLIENT_PORT}:8080"
+    depends_on: &web-depends
+      auth-service:
+        condition: service_healthy
+      organization-service:
+        condition: service_healthy
+      people-service:
+        condition: service_healthy
+      platform-subscription-service:
+        condition: service_healthy
+
+  console:
+    <<: *service
+    build:
+      context: ./virtue-frontend
+      target: console
+      args: *web-args
+    image: virtue/console
+    ports:
+      - "127.0.0.1:${CONSOLE_PORT}:8080"
+    depends_on: *web-depends
+
+volumes:
+  keys:
+  broker-data:
+  mail-data:
+  organization-data:
+  people-data:
+  auth-data:
+  audit-data:
+  catalog-data:
+  billing-data:
+  reporting-data:
+  subscription-data:
+  scheduling-data:
