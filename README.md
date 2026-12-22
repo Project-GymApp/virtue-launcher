@@ -19,6 +19,9 @@ submodules on `develop`.
 
 Each service has its own PostgreSQL database and they exchange events through RabbitMQ.
 
+`docker-compose.yml` starts all of it: the ten services, their nine databases (`notification-service` keeps
+none), RabbitMQ, the site, the console and a page with the emails sent.
+
 ## Requirements
 
 Docker with Compose 2.30 or later, Git, and about 4 GB of memory free for Docker.
