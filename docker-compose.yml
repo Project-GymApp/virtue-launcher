@@ -85,6 +85,8 @@ services:
       SUBSCRIPTION_BASE_URL: http://platform-subscription-service:8089
       AUTH_TOKEN_URI: http://auth-service:8083/internal/v1/oauth/token
       SERVICE_KEY_ID: dev-1
+      TRUSTED_PROXIES: uniquelocal
+      APP_BASE_URL: http://localhost:${CLIENT_PORT}
     mem_limit: 768m
     volumes:
       - type: volume
@@ -121,6 +123,10 @@ services:
     <<: *service
     build: ./people-service
     image: virtue/people-service
+    command:
+      - sh
+      - -c
+      - export SERVICE_PRIVATE_KEY="$$(cat /run/keys/private.b64)" && export OUTBOX_KEY="$$(cat /run/keys/outbox.b64)" && export RATE_LIMIT_KEY="$$(cat /run/keys/rate-limit.b64)" && exec java -jar app.jar
     environment:
       JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=60
       DB_URL: jdbc:postgresql://people-db:5432/people
@@ -131,12 +137,25 @@ services:
       JWT_JWKS_URI: http://auth-service:8083/internal/v1/.well-known/jwks.json
       OPERATOR_CREDENTIAL: ${OPERATOR_CREDENTIAL}
       ORGANIZATION_BASE_URL: http://organization-service:8081
+      AUTH_TOKEN_URI: http://auth-service:8083/internal/v1/oauth/token
+      SERVICE_KEY_ID: dev-1
+      TRUSTED_PROXIES: uniquelocal
+      CLIENT_PRIVACY_VERSION: "2026-12"
     mem_limit: 768m
+    volumes:
+      - type: volume
+        source: keys
+        target: /run/keys
+        read_only: true
+        volume:
+          subpath: people
     depends_on:
       people-db:
         condition: service_healthy
       broker:
         condition: service_healthy
+      keys:
+        condition: service_completed_successfully
     healthcheck:
       <<: *ready
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8182/actuator/health/readiness"]
@@ -272,6 +291,7 @@ services:
       SCHEDULING_BASE_URL: http://scheduling-service:8090
       CATALOG_SERVICE_KEY_FILE: /run/keys/private.pem
       CATALOG_SERVICE_KEY_ID: dev-1
+      TRUSTED_PROXIES: uniquelocal
     volumes:
       - type: volume
         source: keys
@@ -480,6 +500,7 @@ services:
       BILLING_BASE_URL: http://membership-billing-service:8087
       SCHEDULING_SERVICE_KEY_FILE: /run/keys/private.pem
       SCHEDULING_SERVICE_KEY_ID: dev-1
+      TRUSTED_PROXIES: uniquelocal
     volumes:
       - type: volume
         source: keys

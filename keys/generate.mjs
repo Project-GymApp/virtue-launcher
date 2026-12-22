@@ -3,7 +3,7 @@ import { chownSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 const ROOT = process.argv[2]
-const CLIENTS = ['organization', 'catalog', 'billing', 'reporting', 'platform-subscription', 'scheduling']
+const CLIENTS = ['organization', 'catalog', 'billing', 'reporting', 'platform-subscription', 'scheduling', 'people']
 const APP_USER = 1000
 
 function save(path, content) {
@@ -26,6 +26,8 @@ once('auth/signing/dev-1.pem', (write) => write(pem(pair().privateKey)))
 once('auth/outbox.b64', (write) => write(secret()))
 once('auth/totp.b64', (write) => write(secret()))
 once('platform-subscription/delivery.b64', (write) => write(secret()))
+once('people/outbox.b64', (write) => write(secret()))
+once('people/rate-limit.b64', (write) => write(secret()))
 
 for (const client of CLIENTS) {
   once(`${client}/private.pem`, (write) => {
