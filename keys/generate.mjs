@@ -3,7 +3,8 @@ import { chownSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 const ROOT = process.argv[2]
-const CLIENTS = ['organization', 'catalog', 'billing', 'reporting', 'platform-subscription', 'scheduling', 'people']
+const EXTRA = process.argv.slice(3)
+const CLIENTS = ['organization', 'catalog', 'billing', 'reporting', 'platform-subscription', 'scheduling', 'people', ...EXTRA]
 const APP_USER = 1000
 
 function save(path, content) {

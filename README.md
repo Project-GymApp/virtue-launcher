@@ -61,6 +61,27 @@ Without `--recurse-submodules`, the folders are empty: `git submodule update --i
 3. In the console, create a plan and put it on offer. Until then no gym can sign up.
 4. On the public site, register a gym. Its emails arrive at the same page.
 
+## Try paying online
+
+Virtue does not collect money: a separate payment part will. Until it exists, `simulated-payments` takes its
+place on this machine. It is off by default, moves no money, and refuses to start unless `VIRTUE_ENV=local`.
+
+```bash
+docker compose --profile simulated-payments up -d --wait
+docker compose restart auth-service
+```
+
+The restart is needed only the first time, so that Auth reads the key made for it. Then, at
+http://localhost:5175:
+
+1. Write the gym's identifier and press "Conectar". It is in the address of the gym's page in the console,
+   `/gimnasios/{identifier}`. Its clients now see "Pagar" on their order.
+2. "Pagar" opens the simulator: "Aprobar" and "Rechazar" answer at once, and "Tardar" leaves the payment under
+   way. The home page approves or rejects it later, also with another amount.
+3. "Desconectar" removes the button from the clients.
+
+To remove it: `docker compose --profile simulated-payments rm -sf simulated-payments simulated-payments-key`.
+
 ## Daily use
 
 ```bash
